@@ -47,11 +47,19 @@ MCP_PROTOCOL_VERSION = "2025-06-18"
 KEYCHAIN_SERVICE = "brainbox-api-key"
 ENV_VARS = ("BRAINBOX_BBK", "BRAINBOX_API_KEY", "BRAINBOX_KEY")
 
+# Declared at MCP initialize AND sent on /turn/sync. The server keys session
+# windows by (subject, client): if these two ever diverge, per-turn syncs land
+# in a different window than begin_session/end_session and never distil together.
+CLIENT_NAME = "hermes-memory-brainbox"
+
 DIGEST_MAX_ENTRIES = 40
 DIGEST_ENTRY_MAX_CHARS = 220
 DIGEST_MAX_CHARS = 1900
 WAKE_BRIEF_MAX_CHARS = 3000
 PREFETCH_TIMEOUT_S = 4.0
+# Server-side ingest cap per side (brainbox-mcp TURN_SIDE_MAX_CHARS) — slice
+# here too so an oversized turn doesn't ship bytes the worker will drop anyway.
+TURN_SIDE_MAX_CHARS = 2000
 
 
 def _default_config() -> dict:
@@ -63,6 +71,7 @@ def _default_config() -> dict:
         "recall_limit": 6,
         "session_choreography": True,
         "mirror_memory_writes": True,
+        "turn_sync": True,
     }
 
 
@@ -170,6 +179,28 @@ class BrainboxClient:
         except Exception as e:
             return self._mark_failure(e)
 
+    def turn_sync(self, user: str, assistant: str) -> dict:
+        """Continuous-encoder ingest (brainbox 869e4crz6): one non-blocking POST
+        per turn. The worker event-logs the raw turn into the open session
+        window and distils it at TURN granularity when the session dreams — no
+        embedding, no LLM on this path. Same never-raise + cooldown contract."""
+        blocked = self._guard()
+        if blocked:
+            return blocked
+        try:
+            with self._post("/turn/sync", {
+                "client": CLIENT_NAME,
+                "user": user[:TURN_SIDE_MAX_CHARS],
+                "assistant": assistant[:TURN_SIDE_MAX_CHARS],
+            }) as res:
+                res.read()
+            self._mark_success()
+            return {"ok": True, "data": True}
+        except urllib.error.HTTPError as e:
+            return self._mark_failure(f"/turn/sync HTTP {e.code}: {e.read()[:200]!r}")
+        except Exception as e:
+            return self._mark_failure(e)
+
     # -- minimal MCP streamable-HTTP client (JSON-RPC over POST, no SDK) --
 
     def _mcp_post(self, message: dict, include_session: bool = True):
@@ -215,7 +246,7 @@ class BrainboxClient:
                 "params": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "hermes-memory-brainbox", "version": "0.1.0"},
+                    "clientInfo": {"name": CLIENT_NAME, "version": "0.1.0"},
                 },
             },
             include_session=False,
@@ -435,13 +466,28 @@ class BrainboxMemoryProvider(MemoryProvider):
 
     def sync_turn(self, user_content: str, assistant_content: str, *,
                   session_id: str = "", messages: Optional[List[Dict[str, Any]]] = None) -> None:
-        # Local buffer only — zero network, zero blocking. The digest is filed
-        # once, at session end, and is what the brain dreams on.
+        # Local digest buffer — zero blocking on this thread. The digest is
+        # filed once, at session end, and stays the degraded-mode dream source.
         self._turns += 1
         if user_content:
             self._note(f"U: {user_content}")
         if assistant_content:
             self._note(f"A: {assistant_content}")
+        # Continuous encoder (brainbox 869e4crz6): mirror the raw turn to the
+        # worker on a daemon thread (fire-and-forget — the never-raise client +
+        # its cooldown absorb a dead backend at one timeout, not one per turn).
+        # The dream then distils at TURN granularity, so a fact stated once
+        # mid-session survives this buffer's head+tail truncation.
+        if not self._primary or not self._config.get("turn_sync", True):
+            return
+        if not (user_content or assistant_content):
+            return
+        u = str(user_content or "")
+        a = str(assistant_content or "")
+        threading.Thread(
+            target=lambda: self._client.turn_sync(u, a),
+            daemon=True, name="brainbox-turn-sync",
+        ).start()
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
         self._note(f"DELEGATED: {task} → {result}")
@@ -683,13 +729,20 @@ class BrainboxMemoryProvider(MemoryProvider):
                 "default": "true",
                 "choices": ["true", "false"],
             },
+            {
+                "key": "turn_sync",
+                "description": ("Mirror each raw turn to the worker (fire-and-forget) so the "
+                                "dream distils at turn granularity, not just the digest."),
+                "default": "true",
+                "choices": ["true", "false"],
+            },
         ]
 
     def save_config(self, values: Dict[str, Any], hermes_home: str) -> None:
         config: Dict[str, Any] = {}
         if values.get("base_url"):
             config["base_url"] = str(values["base_url"]).rstrip("/")
-        for key in ("auto_recall", "session_choreography"):
+        for key in ("auto_recall", "session_choreography", "turn_sync"):
             if key in values:
                 config[key] = str(values[key]).strip().lower() not in ("false", "0", "no", "off")
         if values.get("recall_limit"):
