@@ -1,0 +1,12 @@
+name: brainbox
+version: 0.1.0
+description: "Brainbox tenant graph as persistent memory: salience-ranked recall with confidence grades and evidence tags, wake brief at session start, digest-driven server-side dreaming at session end."
+hooks:
+  - prefetch
+  - queue_prefetch
+  - sync_turn
+  - on_session_end
+  - on_session_switch
+  - on_pre_compress
+  - on_memory_write
+  - on_delegation
