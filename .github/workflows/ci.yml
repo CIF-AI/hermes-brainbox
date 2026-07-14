@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # No test suite yet — compile-check the provider so a syntax break can't
+      # merge. The Hermes MemoryProvider ABC isn't installable in CI, so full
+      # import/tests wait until the host package is published.
+      - name: Compile check
+        run: python -m py_compile __init__.py
+      - name: plugin.yaml parses
+        run: python -c "import yaml, pathlib; yaml.safe_load(pathlib.Path('plugin.yaml').read_text())"
