@@ -21,11 +21,17 @@ What you get over the built-in MEMORY.md layer:
 ## Install
 
 ```bash
-ln -s ~/hermes-brainbox ~/.hermes/plugins/brainbox
+hermes plugins install CIF-AI/hermes-brainbox
 hermes memory setup        # pick: brainbox
 # or manually in ~/.hermes/config.yaml:
 #   memory:
 #     provider: brainbox
+```
+
+Working on the plugin itself? Symlink your checkout instead:
+
+```bash
+ln -s ~/hermes-brainbox ~/.hermes/plugins/brainbox
 ```
 
 ## Auth — never put the key in plaintext config
