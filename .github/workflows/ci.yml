@@ -19,4 +19,6 @@ jobs:
       - name: Compile check
         run: python -m py_compile __init__.py
       - name: plugin.yaml parses
-        run: python -c "import yaml, pathlib; yaml.safe_load(pathlib.Path('plugin.yaml').read_text())"
+        run: |
+          pip install --quiet pyyaml
+          python -c "import yaml, pathlib; yaml.safe_load(pathlib.Path('plugin.yaml').read_text())"
